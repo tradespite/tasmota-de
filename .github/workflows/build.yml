@@ -7,9 +7,8 @@ on:
         description: Publish the result as a release (off = test build only)
         type: boolean
         default: false
-  # Enable after the first release has been tested on real devices.
-  # schedule:
-  #   - cron: "23 4 * * *"
+  schedule:
+    - cron: "23 4 * * *"
 
 permissions:
   contents: read
