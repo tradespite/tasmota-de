@@ -19,28 +19,17 @@ All files and their checksums (`SHA256SUMS`) are on the [releases page](https://
 
 ## Update over the air
 
-Your settings are kept when you switch from the English build of the same variant. Create a backup first anyway: **Configuration → Backup Configuration**.
+Your settings are kept when you switch from the English build of the same variant. Create a backup first anyway: **Configuration → Backup**.
 
-1. Open **Tools → Console** on the device.
-2. Set the OTA URL of your variant from the table above:
+1. Open **Firmware Upgrade** on the device.
+2. Under **Use web server**, enter the OTA URL of your variant from the table above.
+3. Click **Start upgrade**.
 
-   ```
-   OtaUrl http://tasmota.tradespite.workers.dev/tasmota-ir-DE.bin.gz
-   ```
-
-3. Start the update:
-
-   ```
-   Upgrade 1
-   ```
-
-The device stores the URL, so later updates only need step 3 or a click on **Firmware Upgrade → Start upgrade**. Updates are never installed automatically.
-
-If the device already runs a build from this project, `OtaUrl 1` restores the correct URL.
+The device stores the URL, so for later updates you only need to click **Start upgrade**. Updates are never installed automatically.
 
 ## Update by file upload
 
-Download the files from the [releases page](https://github.com/tradespite/tasmota-de/releases/latest) and open **Firmware Upgrade → Upgrade by file upload**.
+Download the files from the [releases page](https://github.com/tradespite/tasmota-de/releases/latest) and open **Firmware Upgrade → Use file upload**.
 
 - **ESP32-C3:** upload `tasmota32c3-DE.bin`.
 - **ESP8266:** upload `tasmota-ir-minimal.bin.gz` first, wait for the restart, then upload `tasmota-ir-DE.bin.gz`. Devices with 1 MB flash cannot hold the old and the new firmware at the same time.
