@@ -1,0 +1,13 @@
+/upstream/
+/dist/
+.pio/
+build_output/
+*.bin
+*.bin.gz
+*.map.gz
+.venv/
+__pycache__/
+.idea/
+.vscode/
+.wrangler/
+.DS_Store

@@ -1,0 +1,195 @@
+name: Build firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the result as a release (off = test build only)
+        type: boolean
+        default: false
+  # Enable after the first release has been tested on real devices.
+  # schedule:
+  #   - cron: "23 4 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-firmware
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: arendst/Tasmota
+  # Must stay http://, ESP8266 devices cannot use HTTPS for OTA updates.
+  OTA_BASE_URL: http://tasmota.tradespite.workers.dev
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.decide.outputs.version }}
+      build: ${{ steps.decide.outputs.build }}
+      publish: ${{ steps.decide.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Compare with the latest Tasmota release
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          version=$(gh api "repos/$UPSTREAM_REPO/releases/latest" --jq .tag_name)
+          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected Tasmota version: $version"
+            exit 1
+          fi
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            build=true
+            publish="$INPUT_PUBLISH"
+          elif [ "$version" != "$(cat TASMOTA_VERSION)" ]; then
+            build=true
+            publish=true
+          else
+            build=false
+            publish=false
+          fi
+
+          {
+            echo "version=$version"
+            echo "build=$build"
+            echo "publish=$publish"
+          } >> "$GITHUB_OUTPUT"
+          echo "Tasmota $version, build: $build, publish: $publish" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - variant: tasmota-ir-DE
+            chip: esp8266
+            ota_file: tasmota-ir-DE.bin.gz
+          - variant: tasmota32c3-DE
+            chip: esp32c3
+            ota_file: tasmota32c3-DE.bin
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check out Tasmota
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: refs/tags/${{ needs.check.outputs.version }}
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      # Same preparation as the official Tasmota release workflow.
+      - name: Prepare the build
+        working-directory: upstream
+        run: |
+          uv pip install --system pioarduino
+          cp platformio_override_sample.ini platformio_override.ini
+          cp ../config/platformio_tasmota_cenv.ini .
+          sed -i -e "s/TASMOTA_SHA_SHORT/TASMOTA_SHA_SHORT release-/g" tasmota/include/tasmota_version.h
+      - name: Build ${{ matrix.variant }}
+        working-directory: upstream
+        env:
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: "1"
+        run: platformio run -e ${{ matrix.variant }}
+      - name: Verify the firmware
+        run: |
+          python3 scripts/verify_firmware.py \
+            "upstream/build_output/firmware/${{ matrix.ota_file }}" \
+            --chip "${{ matrix.chip }}" \
+            --ota-url "$OTA_BASE_URL/${{ matrix.ota_file }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.variant }}
+          path: upstream/build_output/firmware/${{ matrix.variant }}.*
+          if-no-files-found: error
+
+  publish:
+    needs: [check, build]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      # Devices request these files as <variant>-minimal or <variant>-safeboot.
+      - name: Add the official helper images
+        run: |
+          shopt -s nullglob
+          mkdir official
+          fetch() {
+            gh release download "$VERSION" --repo "$UPSTREAM_REPO" --pattern "$1" --dir official --skip-existing
+            cp "official/$1" "dist/$2"
+          }
+          for file in dist/*-DE.bin.gz; do
+            fetch tasmota-minimal.bin.gz "$(basename "$file" -DE.bin.gz)-minimal.bin.gz"
+          done
+          for file in dist/tasmota32*-DE.bin; do
+            base=$(basename "$file" -DE.bin)
+            fetch "${base%%-*}-safeboot.bin" "$base-safeboot.bin"
+          done
+      - name: Create the release
+        run: |
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          cat > notes.md <<EOF
+          Unofficial German builds of [Tasmota $VERSION](https://github.com/$UPSTREAM_REPO/releases/tag/$VERSION).
+
+          Update instructions: [README](https://github.com/$GITHUB_REPOSITORY#readme)
+
+          **Source:** [Tasmota $VERSION](https://github.com/$UPSTREAM_REPO/tree/$VERSION), built with the [configuration of this repository](https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA). Licensed under GPL-3.0.
+          EOF
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            gh release upload "$VERSION" dist/* --clobber
+          else
+            gh release create "$VERSION" dist/* --title "Tasmota $VERSION (German)" --notes-file notes.md
+          fi
+      - name: Remember the published version
+        run: |
+          echo "$VERSION" > TASMOTA_VERSION
+          if ! git diff --quiet -- TASMOTA_VERSION; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "chore: publish Tasmota $VERSION" -- TASMOTA_VERSION
+            git push
+          fi
+
+  # GitHub disables schedules after 60 days without repository activity.
+  keepalive:
+    needs: check
+    if: github.event_name == 'schedule' && needs.check.outputs.build == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Commit the date if the last commit is older than 45 days
+        run: |
+          age_days=$(( ($(date +%s) - $(git log -1 --format=%ct)) / 86400 ))
+          if [ "$age_days" -ge 45 ]; then
+            date -u +%F > .github/last-check
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/last-check
+            git commit -m "chore: keep scheduled workflow active"
+            git push
+          fi
